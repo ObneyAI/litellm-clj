@@ -71,11 +71,17 @@
 ;; ============================================================================
 
 (defn invalid-request
-  "Request validation failed - missing required fields or invalid types"
-  [message & {:keys [request errors] :as opts}]
+  "Request validation failed - missing required fields or invalid types.
+  A provider's HTTP 400 passes :http-status and :provider-code; a request
+  rejected locally carries its :request and validation :errors as context."
+  [message & {:keys [request errors http-status provider-code] :as opts}]
   (ex-info message
-           (build-error-data :litellm/invalid-request message
-                           :context {:request request :validation-errors errors})))
+           (if http-status
+             (build-error-data :litellm/invalid-request message
+                               :http-status http-status
+                               :provider-code provider-code)
+             (build-error-data :litellm/invalid-request message
+                               :context {:request request :validation-errors errors}))))
 
 (defn invalid-config
   "Configuration validation failed"
@@ -501,7 +507,7 @@
                               :as opts}]
   (let [^clojure.lang.ExceptionInfo ex
         (case status
-          400 (invalid-request message :context {:http-status status :body body})
+          400 (invalid-request message :http-status status :provider-code provider-code)
           401 (authentication-error provider message :http-status status :provider-code provider-code)
           403 (authorization-error provider message :http-status status :provider-code provider-code)
           404 (model-not-found provider (or (:model body) "unknown")
