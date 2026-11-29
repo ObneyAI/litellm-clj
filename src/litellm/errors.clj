@@ -448,26 +448,79 @@
 ;; HTTP Status Code Mapping
 ;; ============================================================================
 
+(def ^:private provider-error-max-chars 500)
+
+(defn- truncate-str [s]
+  (when (string? s)
+    (let [s (str/trim s)]
+      (when-not (str/blank? s)
+        (if (> (count s) provider-error-max-chars)
+          (subs s 0 provider-error-max-chars)
+          s)))))
+
+(defn- parse-json-map
+  "Parse a JSON object from a string, or return nil. Never throws."
+  [x]
+  (cond
+    (map? x) x
+    (string? x) (try (let [v (json/parse-string x true)] (when (map? v) v))
+                     (catch Exception _ nil))
+    :else nil))
+
+(defn provider-error-reason
+  "Extract a small, sanitized map describing why a provider rejected a request
+  from an HTTP error body (parsed map or JSON string). Returns nil when the
+  body has no usable error object. Only whitelisted fields are read (provider
+  message, routing step, provider name, upstream message from metadata.raw);
+  strings are truncated. Request payloads, headers, credentials and the raw
+  body are never copied."
+  [body]
+  (let [err (:error (parse-json-map body))
+        err (cond (map? err) err
+                  (string? err) {:message err}
+                  :else nil)
+        metadata (when (map? (:metadata err)) (:metadata err))
+        raw (parse-json-map (:raw metadata))
+        upstream (or (get-in raw [:error :message]) (:message raw))
+        reason (cond-> {}
+                 (truncate-str (:message err))
+                 (assoc :message (truncate-str (:message err)))
+                 (truncate-str (:failed_routing_step metadata))
+                 (assoc :failed-routing-step (truncate-str (:failed_routing_step metadata)))
+                 (truncate-str (:provider_name metadata))
+                 (assoc :provider-name (truncate-str (:provider_name metadata)))
+                 (truncate-str upstream)
+                 (assoc :upstream-message (truncate-str upstream)))]
+    (when (seq reason) reason)))
+
 (defn http-status->error
-  "Map HTTP status code to appropriate error constructor"
+  "Map HTTP status code to appropriate error constructor. The error :type for
+  each status is unchanged; when the body carries a provider error reason it is
+  added to the ex-data as a sanitized :provider-error map."
   [status provider message & {:keys [provider-code retry-after request-id body]
                               :as opts}]
-  (case status
-    400 (invalid-request message :context {:http-status status :body body})
-    401 (authentication-error provider message :http-status status :provider-code provider-code)
-    403 (authorization-error provider message :http-status status :provider-code provider-code)
-    404 (model-not-found provider (or (:model body) "unknown") 
-                        :http-status status :provider-code provider-code)
-    429 (if (and body (str/includes? (str body) "quota"))
-          (quota-exceeded provider message :http-status status :provider-code provider-code)
-          (rate-limit provider message :http-status status :provider-code provider-code 
-                     :retry-after retry-after :request-id request-id))
-    408 (timeout-error provider message :request-id request-id)
-    (500 502 503 504) (server-error provider message :http-status status 
-                                    :provider-code provider-code :request-id request-id)
-    ;; Default to provider error
-    (provider-error provider message :http-status status :provider-code provider-code 
-                   :request-id request-id :recoverable? (>= status 500))))
+  (let [^clojure.lang.ExceptionInfo ex
+        (case status
+          400 (invalid-request message :context {:http-status status :body body})
+          401 (authentication-error provider message :http-status status :provider-code provider-code)
+          403 (authorization-error provider message :http-status status :provider-code provider-code)
+          404 (model-not-found provider (or (:model body) "unknown")
+                               :http-status status :provider-code provider-code)
+          429 (if (and body (str/includes? (str body) "quota"))
+                (quota-exceeded provider message :http-status status :provider-code provider-code)
+                (rate-limit provider message :http-status status :provider-code provider-code
+                            :retry-after retry-after :request-id request-id))
+          408 (timeout-error provider message :request-id request-id)
+          (500 502 503 504) (server-error provider message :http-status status
+                                          :provider-code provider-code :request-id request-id)
+          ;; Default to provider error
+          (provider-error provider message :http-status status :provider-code provider-code
+                          :request-id request-id :recoverable? (>= status 500)))]
+    (if-let [reason (provider-error-reason body)]
+      (ex-info (ex-message ex)
+               (assoc (ex-data ex) :provider-error reason)
+               (ex-cause ex))
+      ex)))
 
 ;; ============================================================================
 ;; HTTP Error Wrapping
