@@ -577,6 +577,15 @@
           (throw (timeout-error provider-name
                                 (or (.getMessage ^Throwable cause) "Request timeout")
                                 :cause cause))
+          (instance? java.net.SocketTimeoutException cause)
+          (throw (timeout-error provider-name
+                                (or (.getMessage ^Throwable cause) "Request timeout")
+                                :cause cause))
+          ;; A connection dropped before any HTTP response keeps its meaning.
+          (instance? java.io.IOException cause)
+          (throw (connection-error provider-name
+                                   (or (.getMessage ^Throwable cause) "I/O error")
+                                   :cause cause))
           :else
         ;; Hato throws ExceptionInfo with HTTP response in ex-data
         (let [data (ex-data cause)]
