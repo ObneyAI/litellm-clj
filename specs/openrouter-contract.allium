@@ -14,6 +14,15 @@ contract ProviderContractTransport {
         -- wrapper changed. Existing typed provider errors and HTTP response
         -- status classification retain their original meaning. A failed request
         -- has no invented HTTP response status, resolved model or usage.
+    @invariant ConnectionFailureMeaningSurvivesAsyncBoundary
+        -- A connection that is refused, dropped or reset before any HTTP response
+        -- arrives remains a typed, recoverable connection error whether raised
+        -- directly or through an asynchronous execution wrapper. A request
+        -- timeout keeps its timeout meaning even though it is also an I/O
+        -- failure. An HTTP response status still decides when one exists, and an
+        -- asynchronous failure that is neither an I/O failure nor an HTTP
+        -- response remains a provider error. A failed request has no invented
+        -- HTTP response status, resolved model or usage.
     @invariant ReturnedObservationsRemainAvailable
         -- Provider-returned reasoning text and typed reasoning blocks retain their
         -- exact data, order and presence, including opaque blocks. Reported token
